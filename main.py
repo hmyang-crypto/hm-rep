@@ -16,7 +16,7 @@ from functools import partial
 # 💡 GitHub Raw 주소
 UPDATE_CHECK_URL = "https://raw.githubusercontent.com/hmyang-crypto/hm-rep/refs/heads/main/version.txt"
 UPDATE_CODE_URL = "https://raw.githubusercontent.com/hmyang-crypto/hm-rep/refs/heads/main/main.py"
-CURRENT_VERSION = "2.0.2.0"
+CURRENT_VERSION = "2.0.2.1"
 
 
 def check_and_apply_update():
@@ -2524,7 +2524,7 @@ class MainMenuScreen(Screen):
         lbl_notice_title.bind(size=lambda i, s: setattr(i, "text_size", s))
         
         lbl_notice_content = Label(
-            text="1. 라벨 인쇄 시 상단 [보충자 이름] 및 하단 [완료시간] 추가\n2. 부자재 요청시 중복방지 로직 추가", 
+            text="1. 라벨 인쇄 시 상단 [보충자 이름] 및 하단 [완료시간] 추가\n2. 부자재 요청시 중복방지 로직 추가/n3. 오피킹원복 스캔 속도 개선", 
             font_name=FONT_NAME, font_size=dp(11), color=TEXT_DARK, halign="left", valign="top"
         )
         lbl_notice_content.bind(size=lambda i, s: setattr(i, "text_size", s))
@@ -4294,6 +4294,8 @@ class OpeakingReturnScreen(Screen):
         self.target_barcode = ""
         self.target_location = ""
         self.recent_history = []  # 최근 원복 10건 메모리 배열
+        self.barcode_index = {}      # 💡 바코드 -> {locs, client, sku} 초고속 조회용 딕셔너리
+        self.is_data_loaded = False  # 💡 데이터 로드 완료 여부
 
         self.layout = BoxLayout(orientation="vertical", padding=dp(8), spacing=dp(6))
 
@@ -4393,12 +4395,58 @@ class OpeakingReturnScreen(Screen):
         self.preload_master_data(force=False)  # 진입 시 초고속 메모리 로드
 
     # 💡 0.01초 속도의 비결: 백그라운드 사전 캐싱
+    # 💡 [최적화] 케파(A~G) + 재고(I~R)를 백그라운드에서 한 번에 읽어 바코드 딕셔너리로 인덱싱
     def preload_master_data(self, force=False):
+        if self.is_data_loaded and not force:
+            return
+
+        if force:
+            App.get_running_app().show_toast("기준 데이터를 최신화하는 중...")
+
         def _async_load():
             try:
-                get_sheet_data(LOCATION_CAPA_MASTER_SHEET_NAME, force_refresh=force)
+                master_data = get_sheet_data(LOCATION_CAPA_MASTER_SHEET_NAME, force_refresh=force)
+                inv_data = get_sheet_data(LOCATION_CAPA_SHEET_NAME, force_refresh=force)
+
+                # 1. 재고 구역에서 바코드별 고객사/SKU명 매핑
+                inv_meta = {}
+                if inv_data:
+                    for r in inv_data:
+                        bc = str(t(r, "바코드", t(r, "상품바코드", ""))).strip().upper()
+                        if bc and bc not in inv_meta:
+                            inv_meta[bc] = {
+                                "client": str(t(r, "고객사", t(r, "파트너명", ""))).strip(),
+                                "sku": str(t(r, "SKU", t(r, "상품명", ""))).strip(),
+                            }
+
+                # 2. 케파 구역에서 바코드별 출고 로케이션 매핑
+                new_index = {}
+                if master_data:
+                    for row in master_data:
+                        bc = str(t(row, "바코드", "")).strip().upper()
+                        loc = str(t(row, "로케이션", "")).strip().upper()
+                        if not bc or not loc:
+                            continue
+
+                        if bc not in new_index:
+                            meta = inv_meta.get(bc, {})
+                            c_val = str(t(row, "고객사", t(row, "파트너명", ""))).strip() or meta.get("client", "")
+                            s_val = str(t(row, "SKU", t(row, "상품명", ""))).strip() or meta.get("sku", "")
+                            new_index[bc] = {
+                                "locs": set(),
+                                "client": c_val,
+                                "sku": s_val,
+                            }
+                        new_index[bc]["locs"].add(loc)
+
+                self.barcode_index = new_index
+                self.is_data_loaded = True
+
+                if force:
+                    Clock.schedule_once(lambda dt: App.get_running_app().show_toast("데이터 최신화 완료!"))
             except Exception as e:
                 print(f"로케이션 케파 데이터 로드 오류: {e}")
+
         threading.Thread(target=_async_load, daemon=True).start()
 
     def reset_to_step1(self):
@@ -4436,69 +4484,37 @@ class OpeakingReturnScreen(Screen):
             self.process_location_scan(scanned_code)
 
     # 💡 초고속 즉시 조회 (0.01초)
+    # 💡 [최적화] 네트워크 통신/반복문 없이 메모리 딕셔너리에서 0.001초 즉시 조회
     def process_product_scan(self, barcode):
         clean_bc = str(barcode).strip().upper()
         if not clean_bc:
             return
 
-        try:
-            master_data = get_sheet_data(LOCATION_CAPA_MASTER_SHEET_NAME, force_refresh=False)
-            matched_locs = []
-            
-            temp_client = ""
-            temp_sku = ""
+        if not self.is_data_loaded:
+            App.get_running_app().show_toast("데이터를 불러오는 중입니다. 잠시 후 다시 스캔해 주세요.")
+            self.preload_master_data(force=False)
+            return
 
-            for row in master_data:
-                row_bc = str(t(row, "바코드", "")).strip().upper()
-                row_loc = str(t(row, "로케이션", "")).strip().upper()
+        info = self.barcode_index.get(clean_bc)
 
-                if row_bc == clean_bc and row_loc:
-                    matched_locs.append(row_loc)
-                    # 혹시 케파(A~G) 구역에 헤더가 있다면 우선 추출
-                    if not temp_client:
-                        temp_client = str(t(row, "고객사", t(row, "파트너명", ""))).strip()
-                        temp_sku = str(t(row, "SKU", t(row, "상품명", ""))).strip()
-
-            matched_locs = list(set(matched_locs))
-
-            # 💡 [핵심 해결] 케파 구역에 고객사/SKU명이 없다면, 재고(I~R) 구역을 즉시 뒤져서 완벽하게 채워넣습니다!
-            if matched_locs and (not temp_client or not temp_sku):
-                try:
-                    inv_data = get_sheet_data(LOCATION_CAPA_SHEET_NAME, force_refresh=False)
-                    if inv_data:
-                        for r in inv_data:
-                            inv_bc = str(t(r, "바코드", t(r, "상품바코드", ""))).strip().upper()
-                            if inv_bc == clean_bc:
-                                if not temp_client:
-                                    temp_client = str(t(r, "고객사", t(r, "파트너명", ""))).strip()
-                                if not temp_sku:
-                                    temp_sku = str(t(r, "SKU", t(r, "상품명", ""))).strip()
-                                break
-                except Exception as e:
-                    print(f"고객사/SKU 추출 보완 실패: {e}")
-
-            if len(matched_locs) >= 2:
-                App.get_running_app().show_info_popup(
-                    "관리자 문의 필요",
-                    f"스캔 바코드: [{clean_bc}]\n\n[color=D32F2F][b]해당 SKU에 출고 로케이션이 2개 이상 존재합니다![/b][/color]\n전산 확인 후 진행하세요.\n\n• 중복 발견: {', '.join(matched_locs)}"
-                )
-                self.reset_to_step1()
-
-            elif len(matched_locs) == 0:
-                App.get_running_app().show_info_popup(
-                    "미등록 상품",
-                    f"스캔 바코드: [{clean_bc}]\n\n[로케이션 케파] 시트에 등록된 출고 로케이션이 없습니다."
-                )
-                self.reset_to_step1()
-
-            else:
-                target_loc = matched_locs[0]
-                # 완벽하게 수집된 고객사/SKU 데이터를 넘겨줍니다!
-                self.set_step2_location(clean_bc, target_loc, temp_client, temp_sku)
-
-        except Exception as e:
-            App.get_running_app().show_info_popup("조회 오류", str(e))
+        if not info or len(info["locs"]) == 0:
+            App.get_running_app().show_info_popup(
+                "미등록 상품",
+                f"스캔 바코드: [{clean_bc}]\n\n[로케이션 케파] 시트에 등록된 출고 로케이션이 없습니다."
+            )
             self.reset_to_step1()
+            return
+
+        matched_locs = sorted(list(info["locs"]))
+
+        if len(matched_locs) >= 2:
+            App.get_running_app().show_info_popup(
+                "관리자 문의 필요",
+                f"스캔 바코드: [{clean_bc}]\n\n[color=D32F2F][b]해당 SKU에 출고 로케이션이 2개 이상 존재합니다![/b][/color]\n전산 확인 후 진행하세요.\n\n• 중복 발견: {', '.join(matched_locs)}"
+            )
+            self.reset_to_step1()
+        else:
+            self.set_step2_location(clean_bc, matched_locs[0], info["client"], info["sku"])
 
     def set_step2_location(self, barcode, target_loc, client, sku):
         self.step = "WAIT_LOCATION"
