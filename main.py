@@ -16,7 +16,7 @@ from functools import partial
 # 💡 GitHub Raw 주소
 UPDATE_CHECK_URL = "https://raw.githubusercontent.com/hmyang-crypto/hm-rep/refs/heads/main/version.txt"
 UPDATE_CODE_URL = "https://raw.githubusercontent.com/hmyang-crypto/hm-rep/refs/heads/main/main.py"
-CURRENT_VERSION = "2.0.2.1"
+CURRENT_VERSION = "2.0.2.2"
 
 
 def check_and_apply_update():
@@ -2524,7 +2524,7 @@ class MainMenuScreen(Screen):
         lbl_notice_title.bind(size=lambda i, s: setattr(i, "text_size", s))
         
         lbl_notice_content = Label(
-            text="1. 라벨 인쇄 시 상단 [보충자 이름] 및 하단 [완료시간] 추가\n2. 부자재 요청시 중복방지 로직 추가/n3. 오피킹원복 스캔 속도 개선", 
+            text="1. 라벨 인쇄 시 상단 [보충자 이름] 및 하단 [완료시간] 추가\n2. 부자재 요청시 중복방지 로직 추가\n3. 오피킹원복 스캔 속도 개선", 
             font_name=FONT_NAME, font_size=dp(11), color=TEXT_DARK, halign="left", valign="top"
         )
         lbl_notice_content.bind(size=lambda i, s: setattr(i, "text_size", s))
