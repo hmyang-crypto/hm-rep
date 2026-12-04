@@ -16,7 +16,7 @@ from functools import partial
 # 💡 GitHub Raw 주소
 UPDATE_CHECK_URL = "https://raw.githubusercontent.com/hmyang-crypto/hm-rep/refs/heads/main/version.txt"
 UPDATE_CODE_URL = "https://raw.githubusercontent.com/hmyang-crypto/hm-rep/refs/heads/main/main.py"
-CURRENT_VERSION = "2.0.2.2"
+CURRENT_VERSION = "2.0.2.3"
 
 
 def check_and_apply_update():
@@ -2524,7 +2524,7 @@ class MainMenuScreen(Screen):
         lbl_notice_title.bind(size=lambda i, s: setattr(i, "text_size", s))
         
         lbl_notice_content = Label(
-            text="1. 라벨 인쇄 시 상단 [보충자 이름] 및 하단 [완료시간] 추가\n2. 부자재 요청시 중복방지 로직 추가\n3. 오피킹원복 스캔 속도 개선", 
+            text="1. 작업건 선택 시 원하는 카드 수량만큼 선택 가능한 기능 추가", 
             font_name=FONT_NAME, font_size=dp(11), color=TEXT_DARK, halign="left", valign="top"
         )
         lbl_notice_content.bind(size=lambda i, s: setattr(i, "text_size", s))
@@ -3296,6 +3296,8 @@ class UnifiedReplenishScreen(Screen):
 
         self.raw_all_tasks = []
         self.checked_task_ids = set()
+        self.top_select_count = ""       # 💡 [추가] 상위 N개 선택 숫자 저장용
+        self._updating_check_all = False # 💡 [추가] 전체선택 체크박스 이벤트 충돌 방지 플래그
 
         self.layout = BoxLayout(
             orientation="vertical", padding=dp(8), spacing=dp(4)
@@ -3484,34 +3486,125 @@ class UnifiedReplenishScreen(Screen):
 
         self.layout.add_widget(self.filter_panel)
 
+        # 💡 [수정] 전체선택 왼쪽에 '상위 [ ]개 선택하기' UI 배치
         list_header = BoxLayout(
-            size_hint_y=None, height=dp(26), padding=(dp(5), 0)
+            size_hint_y=None, height=dp(30), padding=(dp(3), 0), spacing=dp(2)
         )
         self.lbl_status_count = Label(
-            text="대기 작업 (오더피커) : 0건",
+            text="대기(오더피커): 0건",
             font_name=FONT_NAME,
-            font_size=dp(13),
+            font_size=dp(11.5),
             color=TEXT_MUTED,
             halign="left",
+            valign="middle",
         )
         self.lbl_status_count.bind(
             size=lambda i, s: setattr(i, "text_size", s)
         )
 
+        # --- 상위 [ ]개 선택하기 영역 ---
+        lbl_top_prefix = Label(
+            text="상위",
+            font_name=FONT_NAME,
+            font_size=dp(11.5),
+            color=TEXT_DARK,
+            size_hint_x=None,
+            width=dp(24),
+            halign="right",
+            valign="middle",
+        )
+        lbl_top_prefix.bind(size=lambda i, s: setattr(i, "text_size", s))
+
+        self.btn_top_n_box = Button(
+            text="",
+            font_name=FONT_NAME,
+            font_size=dp(12),
+            bold=True,
+            color=PRIMARY_BLUE,
+            background_normal="",
+            background_down="",
+            background_color=(0, 0, 0, 0),
+            size_hint=(None, None),
+            width=dp(36),
+            height=dp(25),
+            pos_hint={"center_y": 0.5},
+        )
+        with self.btn_top_n_box.canvas.before:
+            Color(*PRIMARY_BLUE)
+            self._top_n_border_rect = RoundedRectangle(
+                pos=self.btn_top_n_box.pos,
+                size=self.btn_top_n_box.size,
+                radius=[dp(5)],
+            )
+            Color(1, 1, 1, 1)
+            self._top_n_bg_rect = RoundedRectangle(
+                pos=(self.btn_top_n_box.x + dp(1.2), self.btn_top_n_box.y + dp(1.2)),
+                size=(self.btn_top_n_box.width - dp(2.4), self.btn_top_n_box.height - dp(2.4)),
+                radius=[dp(4)],
+            )
+
+        def _update_top_n_box_canvas(inst, val):
+            self._top_n_border_rect.pos = inst.pos
+            self._top_n_border_rect.size = inst.size
+            self._top_n_bg_rect.pos = (inst.x + dp(1.2), inst.y + dp(1.2))
+            self._top_n_bg_rect.size = (
+                max(0, inst.width - dp(2.4)),
+                max(0, inst.height - dp(2.4)),
+            )
+
+        self.btn_top_n_box.bind(
+            pos=_update_top_n_box_canvas,
+            size=_update_top_n_box_canvas,
+            on_release=self.open_top_n_input_popup,
+        )
+
+        lbl_top_suffix = Label(
+            text="개",
+            font_name=FONT_NAME,
+            font_size=dp(11.5),
+            color=TEXT_DARK,
+            size_hint_x=None,
+            width=dp(14),
+            halign="center",
+            valign="middle",
+        )
+        lbl_top_suffix.bind(size=lambda i, s: setattr(i, "text_size", s))
+
+        self.btn_apply_top_n = StyledButton(
+            text="선택하기",
+            size_hint=(None, None),
+            width=dp(56),
+            height=dp(25),
+            pos_hint={"center_y": 0.5},
+            font_size=dp(11),
+            bg_color=PRIMARY_BLUE,
+            bold=True,
+        )
+        self.btn_apply_top_n.bind(on_press=self.apply_top_n_selection)
+
+        # --- 전체선택 영역 ---
         self.chk_all = CheckBox(
-            size_hint_x=None, width=dp(26), color=PRIMARY_BLUE
+            size_hint_x=None, width=dp(24), color=PRIMARY_BLUE
         )
         self.chk_all.bind(active=self.on_check_all_change)
         self.lbl_chk_all = Label(
             text="전체선택",
             font_name=FONT_NAME,
-            font_size=dp(12),
+            font_size=dp(11.5),
             color=TEXT_DARK,
             size_hint_x=None,
-            width=dp(55),
+            width=dp(48),
+            halign="left",
+            valign="middle",
         )
+        self.lbl_chk_all.bind(size=lambda i, s: setattr(i, "text_size", s))
 
         list_header.add_widget(self.lbl_status_count)
+        list_header.add_widget(lbl_top_prefix)
+        list_header.add_widget(self.btn_top_n_box)
+        list_header.add_widget(lbl_top_suffix)
+        list_header.add_widget(self.btn_apply_top_n)
+        list_header.add_widget(Widget(size_hint_x=None, width=dp(3)))
         list_header.add_widget(self.chk_all)
         list_header.add_widget(self.lbl_chk_all)
         self.layout.add_widget(list_header)
@@ -3685,6 +3778,7 @@ class UnifiedReplenishScreen(Screen):
                 return
 
         self.reset_filters()
+        self.checked_task_ids.clear()  # 💡 화면 재진입 시 이전 체크 상태 초기화
 
         self.active_main_tab = "PENDING"
         self.btn_tab_pending.set_active_visual(True)
@@ -3802,15 +3896,96 @@ class UnifiedReplenishScreen(Screen):
                 lambda dt: App.get_running_app().dismiss_loading_popup()
             )
 
+    def _set_chk_all_silently(self, is_active):
+        self._updating_check_all = True
+        self.chk_all.active = is_active
+        self._updating_check_all = False
+
+    def _update_main_action_btn_text(self):
+        action_prefix = (
+            "↩ 선택 항목 일괄 반납"
+            if self.active_main_tab == "MY"
+            else "+ 선택 항목 할당받기"
+        )
+        self.btn_main_action.text = (
+            f"{action_prefix} ({len(self.checked_task_ids)})"
+        )
+
+    # 💡 [신규] '[ ]' 칸 터치 시 숫자 입력창 오픈
+    def open_top_n_input_popup(self, instance=None):
+        def on_set_top_n(val):
+            clean_val = re.sub(r"[^\d]", "", str(val).strip())
+            if not clean_val or int(clean_val) <= 0:
+                self.top_select_count = ""
+                self.btn_top_n_box.text = ""
+                App.get_running_app().show_toast("1 이상의 숫자를 입력해주세요.")
+                return
+
+            count = int(clean_val)
+            self.top_select_count = str(count)
+            self.btn_top_n_box.text = str(count)
+            self._select_top_n_tasks(count)
+
+        open_native_korean_input(
+            "상위 선택 개수 입력",
+            "선택할 작업 건수를 입력하세요 (예: 5)",
+            self.top_select_count,
+            on_set_top_n,
+            is_number=True,
+        )
+
+    # 💡 [신규] '선택하기' 버튼 클릭 시 상위 N건 선택 실행
+    def apply_top_n_selection(self, instance=None):
+        if (
+            not self.top_select_count
+            or not self.top_select_count.isdigit()
+            or int(self.top_select_count) <= 0
+        ):
+            self.open_top_n_input_popup()
+            return
+        self._select_top_n_tasks(int(self.top_select_count))
+
+    # 💡 [신규] 현재 화면에 정렬된 순서 기준으로 상위 N개 카드 체크
+    def _select_top_n_tasks(self, count):
+        app = App.get_running_app()
+        total_available = len(self.rv.data)
+        if total_available == 0:
+            app.show_toast("현재 목록에 선택할 수 있는 작업이 없습니다.")
+            return
+
+        actual_count = min(count, total_available)
+        target_ids = {
+            t(item["task_data"], "작업ID")
+            for item in self.rv.data[:actual_count]
+        }
+
+        self.checked_task_ids = set(target_ids)
+        self.rv.data = [
+            {**item, "is_checked": (idx < actual_count)}
+            for idx, item in enumerate(self.rv.data)
+        ]
+        self.rv.refresh_from_data()
+        self.checked_task_ids = set(target_ids)
+
+        self._set_chk_all_silently(actual_count == total_available)
+        self._update_main_action_btn_text()
+
+        if count > total_available:
+            app.show_toast(
+                f"목록이 {total_available}건뿐이어서 전체 {actual_count}건이 선택되었습니다."
+            )
+        else:
+            app.show_toast(f"상위 {actual_count}건이 선택되었습니다.")
+
     def switch_main_tab(self, tab_mode):
         self.active_main_tab = tab_mode
         self.checked_task_ids.clear()
-        self.chk_all.active = False
+        self._set_chk_all_silently(False)
 
         self.reset_filters()
 
         if tab_mode == "MY":
-            self.btn_main_action.text = "선택 항목 일괄 반납 (0)"
+            self.btn_main_action.text = "↩ 선택 항목 일괄 반납 (0)"
             self.btn_main_action.set_bg_color(get_color_from_hex("#FF7043"))
         else:
             self.btn_main_action.text = "+ 선택 항목 할당받기 (0)"
@@ -3847,32 +4022,40 @@ class UnifiedReplenishScreen(Screen):
                 item["is_checked"] = is_checked
                 break
 
-        action_prefix = (
-            "↩ 선택 항목 일괄 반납"
-            if self.active_main_tab == "MY"
-            else "+ 선택 항목 할당받기"
-        )
-        self.btn_main_action.text = (
-            f"{action_prefix} ({len(self.checked_task_ids)})"
-        )
+        if not is_checked and self.chk_all.active:
+            self._set_chk_all_silently(False)
+        elif (
+            is_checked
+            and len(self.rv.data) > 0
+            and all(i.get("is_checked") for i in self.rv.data)
+        ):
+            self._set_chk_all_silently(True)
+
+        self._update_main_action_btn_text()
 
     def on_check_all_change(self, checkbox, value):
-        self.rv.data = [{**item, "is_checked": value} for item in self.rv.data]
-        self.rv.refresh_from_data()
+        if getattr(self, "_updating_check_all", False):
+            return
+
         if value:
-            for item in self.rv.data:
-                self.checked_task_ids.add(t(item["task_data"], "작업ID"))
+            target_ids = {
+                t(item["task_data"], "작업ID") for item in self.rv.data
+            }
+            self.checked_task_ids = set(target_ids)
         else:
             self.checked_task_ids.clear()
 
-        action_prefix = (
-            "↩ 선택 항목 일괄 반납"
-            if self.active_main_tab == "MY"
-            else "+ 선택 항목 할당받기"
-        )
-        self.btn_main_action.text = (
-            f"{action_prefix} ({len(self.checked_task_ids)})"
-        )
+        self.rv.data = [{**item, "is_checked": value} for item in self.rv.data]
+        self.rv.refresh_from_data()
+
+        if value:
+            self.checked_task_ids = {
+                t(item["task_data"], "작업ID") for item in self.rv.data
+            }
+        else:
+            self.checked_task_ids.clear()
+
+        self._update_main_action_btn_text()
 
     def apply_filters_and_render(self):
         app = App.get_running_app()
@@ -3979,17 +4162,14 @@ class UnifiedReplenishScreen(Screen):
 
             # 💡 [핵심] 1층만 보기 필터 로직 (+ 선반렉 작업건 포함)
             if self.only_1st_floor:
-                # 1. 1층 여부 판별
                 is_1st_floor = False
                 parts = from_loc.split("-")
                 if len(parts) >= 3 and parts[2] == "1":
                     is_1st_floor = True
                 
-                # 2. 선반렉 여부 판별
                 shelf_val = str(t(task, "선반렉 여부", t(task, "선반랙 여부", t(task, "선반렉", t(task, "선반랙", ""))))).strip().upper()
                 is_shelf_rack = (shelf_val == "Y") or ("선반" in shelf_val)
                 
-                # 1층도 아니고 선반렉도 아니면 목록에서 제외
                 if not (is_1st_floor or is_shelf_rack):
                     continue
 
@@ -4011,21 +4191,21 @@ class UnifiedReplenishScreen(Screen):
         grouped = {}
         for task in filtered_list:
             m_id = t(task, "작업ID")
-            if m_id not in grouped: grouped[m_id] = []
+            if m_id not in grouped:
+                grouped[m_id] = []
             grouped[m_id].append(task)
 
         rv_items = []
         is_my_mode = self.active_main_tab == "MY"
         for m_id, sub_tasks in grouped.items():
-            rep_task = dict(sub_tasks[0]) # 대표 카드 데이터
+            rep_task = dict(sub_tasks[0])  # 대표 카드 데이터
             tot = total_counts.get(m_id, 1)
             rem = len(sub_tasks)
             
-            # 메타데이터 주입
             rep_task["_is_multi"] = (tot > 1)
             rep_task["_tot_cnt"] = tot
             rep_task["_rem_cnt"] = rem
-            rep_task["_sub_tasks"] = sub_tasks # 팝업으로 넘길 하위 상품 리스트
+            rep_task["_sub_tasks"] = sub_tasks
 
             rv_items.append({
                 "task_data": rep_task,
@@ -4037,7 +4217,14 @@ class UnifiedReplenishScreen(Screen):
         self.rv.data = rv_items
         self.rv.refresh_from_data()
 
-        tab_name = "대기 작업" if not is_my_mode else "내 작업"
+        all_currently_checked = (
+            len(rv_items) > 0
+            and all(item["is_checked"] for item in rv_items)
+        )
+        self._set_chk_all_silently(all_currently_checked)
+        self._update_main_action_btn_text()
+
+        tab_name = "대기" if not is_my_mode else "내작업"
         eq_name = (
             "전체"
             if self.active_equip_filter == "ALL"
@@ -4048,7 +4235,7 @@ class UnifiedReplenishScreen(Screen):
             )
         )
         self.lbl_status_count.text = (
-            f"{tab_name} ({eq_name}) : {len(filtered_list)}건"
+            f"{tab_name}({eq_name}): {len(filtered_list)}건"
         )
 
     def handle_main_action(self, instance):
