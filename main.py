@@ -2545,7 +2545,7 @@ class MainMenuScreen(Screen):
         lbl_notice_title.bind(size=lambda i, s: setattr(i, "text_size", s))
         
         lbl_notice_content = Label(
-            text="1. 작업건 선택 시 원하는 카드 수량만큼 선택 가능한 기능 추가\n2. 오피킹 원복 사용 시 바코드 스캔 취소 및 즉시 재스캔 기능 추가", 
+            text="1.오피킹 원복 사용 시 바코드 스캔 취소 및 즉시 재스캔 기능 추가"\n2. 최근 완료이력에서 실패건도 조회 가능하게 범위 변경, 
             font_name=FONT_NAME, font_size=dp(11), color=TEXT_DARK, halign="left", valign="top"
         )
         lbl_notice_content.bind(size=lambda i, s: setattr(i, "text_size", s))
