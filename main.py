@@ -16,7 +16,7 @@ from functools import partial
 # 💡 GitHub Raw 주소
 UPDATE_CHECK_URL = "https://raw.githubusercontent.com/hmyang-crypto/hm-rep/refs/heads/main/version.txt"
 UPDATE_CODE_URL = "https://raw.githubusercontent.com/hmyang-crypto/hm-rep/refs/heads/main/main.py"
-CURRENT_VERSION = "2.0.2.3"
+CURRENT_VERSION = "2.0.2.4"
 
 
 def check_and_apply_update():
@@ -2524,7 +2524,7 @@ class MainMenuScreen(Screen):
         lbl_notice_title.bind(size=lambda i, s: setattr(i, "text_size", s))
         
         lbl_notice_content = Label(
-            text="1. 작업건 선택 시 원하는 카드 수량만큼 선택 가능한 기능 추가", 
+            text="1. 작업건 선택 시 원하는 카드 수량만큼 선택 가능한 기능 추가\n2. 오피킹 원복 사용 시 바코드 스캔 취소 및 즉시 재스캔 기능 추가", 
             font_name=FONT_NAME, font_size=dp(11), color=TEXT_DARK, halign="left", valign="top"
         )
         lbl_notice_content.bind(size=lambda i, s: setattr(i, "text_size", s))
@@ -4472,21 +4472,28 @@ class UnifiedReplenishScreen(Screen):
             Clock.schedule_once(lambda dt: App.get_running_app().dismiss_loading_popup())
 
 # =========================================================================
-# 💡 [최종 수정] 오피킹 원복 전용 화면 (초고속 캐싱 + 입력창 UI + 최근 10건 이력)
+# 💡 [최종 수정] 오피킹 원복 전용 화면 (무중단 주기 갱신 + 스캔 취소/전환 + 최근 10건 이력)
 # =========================================================================
 class OpeakingReturnScreen(Screen):
+    AUTO_REFRESH_SECONDS = 300  # 💡 자동 최신화 주기: 300초(5분)
+
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.step = "WAIT_PRODUCT"  # "WAIT_PRODUCT" 또는 "WAIT_LOCATION"
         self.target_barcode = ""
         self.target_location = ""
-        self.recent_history = []  # 최근 원복 10건 메모리 배열
-        self.barcode_index = {}      # 💡 바코드 -> {locs, client, sku} 초고속 조회용 딕셔너리
-        self.is_data_loaded = False  # 💡 데이터 로드 완료 여부
+        self.target_client = ""
+        self.target_sku = ""
+        self.recent_history = []     # 최근 원복 10건 메모리 배열
+        self.barcode_index = {}      # 바코드 -> {locs, client, sku} 초고속 조회용 딕셔너리
+        self.is_data_loaded = False  # 최초 데이터 로드 완료 여부
+        self._is_loading_data = False
+        self.last_loaded_time = 0
+        self._auto_refresh_event = None
 
         self.layout = BoxLayout(orientation="vertical", padding=dp(8), spacing=dp(6))
 
-        # 1. 상단 바 (뒤로가기, 타이틀, 갱신 버튼)
+        # 1. 상단 바 (뒤로가기, 타이틀, 수동 갱신 버튼)
         top_bar = BoxLayout(size_hint_y=None, height=dp(38), spacing=dp(6))
         btn_back = StyledButton(text="< 메인", size_hint_x=0.18, bg_color=get_color_from_hex("#78909C"))
         btn_back.bind(on_press=lambda x: setattr(self.manager, "current", "main_menu"))
@@ -4494,14 +4501,14 @@ class OpeakingReturnScreen(Screen):
         lbl_title = Label(text=" 오피킹 원복 (출고 로케이션)", font_name=FONT_NAME, font_size=dp(15), bold=True, color=TEXT_DARK)
         
         btn_refresh_cache = StyledButton(text="갱신", size_hint_x=0.18, font_size=dp(12), bg_color=PRIMARY_BLUE)
-        btn_refresh_cache.bind(on_press=lambda x: self.preload_master_data(force=True))
+        btn_refresh_cache.bind(on_press=lambda x: self.preload_master_data(force=True, silent=False))
 
         top_bar.add_widget(btn_back)
         top_bar.add_widget(lbl_title)
         top_bar.add_widget(btn_refresh_cache)
         self.layout.add_widget(top_bar)
 
-        # 💡 2. 이미지 UI 스타일: 입력창(TextInput) + 검색 버튼 바
+        # 2. 입력창(TextInput) + 검색 버튼 바
         search_bar = BoxLayout(size_hint_y=None, height=dp(42), spacing=dp(5))
         self.search_input = TextInput(
             hint_text="터치하여 바코드/SKU 검색",
@@ -4520,7 +4527,7 @@ class OpeakingReturnScreen(Screen):
         search_bar.add_widget(btn_search)
         self.layout.add_widget(search_bar)
 
-        # 3. 메인 작업 안내 카드 (높이 컴팩트 축소: 160dp)
+        # 3. 메인 작업 안내 카드
         self.main_card = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(4), size_hint_y=None, height=dp(160))
         with self.main_card.canvas.before:
             Color(1, 1, 1, 1)
@@ -4546,21 +4553,34 @@ class OpeakingReturnScreen(Screen):
         self.main_card.add_widget(self.lbl_info)
         self.layout.add_widget(self.main_card)
 
-        # 4. QR없음 버튼 바 (동적 노출)
-        self.action_box = BoxLayout(size_hint_y=None, height=dp(0), opacity=0, spacing=dp(10))
+        # 💡 4. [스캔 취소] + [QR없음] 버튼 바 (2단계 로케이션 대기 시 동적 노출)
+        self.action_box = BoxLayout(size_hint_y=None, height=dp(0), opacity=0, spacing=dp(6))
+
+        self.btn_cancel_scan = StyledButton(
+            text="스캔 취소 (초기화)",
+            size_hint_x=0.42,
+            font_size=dp(12.5),
+            bg_color=get_color_from_hex("#546E7A"),
+            bold=True,
+            disabled=True
+        )
+        self.btn_cancel_scan.bind(on_press=self.cancel_current_scan)
+
         self.btn_no_qr = StyledButton(
-            text=" QR없음 (위치 강제완료)",
-            size_hint_x=1,
-            font_size=dp(13),
+            text="QR없음 (위치 강제완료)",
+            size_hint_x=0.58,
+            font_size=dp(12.5),
             bg_color=get_color_from_hex("#E65100"),
             bold=True,
             disabled=True
         )
         self.btn_no_qr.bind(on_press=self.process_no_qr_action)
+
+        self.action_box.add_widget(self.btn_cancel_scan)
         self.action_box.add_widget(self.btn_no_qr)
         self.layout.add_widget(self.action_box)
 
-        # 💡 5. 최근 원복 완료 내역 (최근 10건 리스트 영역)
+        # 5. 최근 원복 완료 내역 (최근 10건 리스트 영역)
         lbl_hist_title = Label(
             text="최근 원복 이력 (최근 10건)",
             font_name=FONT_NAME, font_size=dp(12), bold=True, color=TEXT_DARK,
@@ -4579,15 +4599,40 @@ class OpeakingReturnScreen(Screen):
 
     def on_enter(self):
         self.reset_to_step1()
-        self.preload_master_data(force=False)  # 진입 시 초고속 메모리 로드
+        now = time.time()
 
-    # 💡 0.01초 속도의 비결: 백그라운드 사전 캐싱
-    # 💡 [최적화] 케파(A~G) + 재고(I~R)를 백그라운드에서 한 번에 읽어 바코드 딕셔너리로 인덱싱
-    def preload_master_data(self, force=False):
+        # 최초 진입이거나 마지막 최신화 후 주기가 지났다면 백그라운드에서 조용히 갱신
+        if not self.is_data_loaded:
+            self.preload_master_data(force=False, silent=True)
+        elif (now - self.last_loaded_time) >= self.AUTO_REFRESH_SECONDS:
+            self.preload_master_data(force=True, silent=True)
+
+        # 화면 체류 중 5분 주기 백그라운드 무중단 자동 갱신 스케줄러 등록
+        if self._auto_refresh_event:
+            self._auto_refresh_event.cancel()
+        self._auto_refresh_event = Clock.schedule_interval(
+            lambda dt: self.preload_master_data(force=True, silent=True),
+            self.AUTO_REFRESH_SECONDS,
+        )
+
+    def on_leave(self):
+        # 다른 화면으로 나갈 때 자동 갱신 타이머 해제 (불필요한 통신 차단)
+        if self._auto_refresh_event:
+            self._auto_refresh_event.cancel()
+            self._auto_refresh_event = None
+
+    # 💡 [무중단 백그라운드 최신화] 갱신 중에도 기존 self.barcode_index로 0.001초 스캔 유지
+    def preload_master_data(self, force=False, silent=True):
+        if self._is_loading_data:
+            if not silent:
+                App.get_running_app().show_toast("이미 데이터를 최신화하는 중입니다...")
+            return
+
         if self.is_data_loaded and not force:
             return
 
-        if force:
+        self._is_loading_data = True
+        if force and not silent:
             App.get_running_app().show_toast("기준 데이터를 최신화하는 중...")
 
         def _async_load():
@@ -4626,13 +4671,18 @@ class OpeakingReturnScreen(Screen):
                             }
                         new_index[bc]["locs"].add(loc)
 
-                self.barcode_index = new_index
-                self.is_data_loaded = True
+                # 완성된 새 인덱스로 즉시 교체 (스캔 끊김 없음)
+                if new_index or not self.is_data_loaded:
+                    self.barcode_index = new_index
+                    self.is_data_loaded = True
+                    self.last_loaded_time = time.time()
 
-                if force:
+                if force and not silent:
                     Clock.schedule_once(lambda dt: App.get_running_app().show_toast("데이터 최신화 완료!"))
             except Exception as e:
                 print(f"로케이션 케파 데이터 로드 오류: {e}")
+            finally:
+                self._is_loading_data = False
 
         threading.Thread(target=_async_load, daemon=True).start()
 
@@ -4640,8 +4690,8 @@ class OpeakingReturnScreen(Screen):
         self.step = "WAIT_PRODUCT"
         self.target_barcode = ""
         self.target_location = ""
-        self.target_client = ""  # 💡 [추가] 로그용 고객사
-        self.target_sku = ""     # 💡 [추가] 로그용 SKU명
+        self.target_client = ""
+        self.target_sku = ""
         
         self.search_input.text = ""
         self.lbl_status.text = "[size=16dp][b][color=1976D2]1. 상품 바코드를 스캔하세요[/color][/b][/size]"
@@ -4649,7 +4699,15 @@ class OpeakingReturnScreen(Screen):
         
         self.action_box.height = dp(0)
         self.action_box.opacity = 0
+        self.btn_cancel_scan.disabled = True
         self.btn_no_qr.disabled = True
+
+    # 💡 [신규] 현재 스캔된 바코드 취소 후 1단계 초기화
+    def cancel_current_scan(self, instance=None):
+        if self.step != "WAIT_LOCATION":
+            return
+        self.reset_to_step1()
+        App.get_running_app().show_toast("스캔이 취소되었습니다. 다른 상품을 스캔하세요.")
 
     def _on_search_touch(self, instance, touch):
         if instance.collide_point(*touch.pos):
@@ -4670,8 +4728,7 @@ class OpeakingReturnScreen(Screen):
         elif self.step == "WAIT_LOCATION":
             self.process_location_scan(scanned_code)
 
-    # 💡 초고속 즉시 조회 (0.01초)
-    # 💡 [최적화] 네트워크 통신/반복문 없이 메모리 딕셔너리에서 0.001초 즉시 조회
+    # 💡 네트워크 통신 없이 메모리 딕셔너리에서 0.001초 즉시 조회
     def process_product_scan(self, barcode):
         clean_bc = str(barcode).strip().upper()
         if not clean_bc:
@@ -4679,7 +4736,7 @@ class OpeakingReturnScreen(Screen):
 
         if not self.is_data_loaded:
             App.get_running_app().show_toast("데이터를 불러오는 중입니다. 잠시 후 다시 스캔해 주세요.")
-            self.preload_master_data(force=False)
+            self.preload_master_data(force=False, silent=True)
             return
 
         info = self.barcode_index.get(clean_bc)
@@ -4707,34 +4764,50 @@ class OpeakingReturnScreen(Screen):
         self.step = "WAIT_LOCATION"
         self.target_barcode = barcode
         self.target_location = target_loc
-        self.target_client = client  # 💡 [추가]
-        self.target_sku = sku        # 💡 [추가]
+        self.target_client = client
+        self.target_sku = sku
 
         self.lbl_status.text = f"[color=212121]바코드:[/color] [color=1E88E5]{barcode}[/color]\n\n[size=28dp][b][color=D32F2F]{target_loc}[/color][/b][/size]"
         self.lbl_info.text = f"[size=14dp][color=2E7D32][b]2. {target_loc} 로케이션 QR을 스캔하세요[/b][/color][/size]"
         
-        self.action_box.height = dp(40)
+        self.action_box.height = dp(42)
         self.action_box.opacity = 1
+        self.btn_cancel_scan.disabled = False
         self.btn_no_qr.disabled = False
         
         App.get_running_app().show_toast(f"목표 로케이션: {target_loc}")
 
     def process_location_scan(self, scanned_loc):
-        if scanned_loc == self.target_location:
+        clean_code = str(scanned_loc).strip().upper()
+
+        if clean_code == self.target_location:
             self._add_to_history(self.target_barcode, self.target_location, "정상 완료")
             
-            # 💡 [추가] 정상 완료 시 시트에 로그 기록 (비고는 빈칸)
-            threading.Thread(target=self._async_log_opeaking, args=(self.target_barcode, self.target_location, self.target_client, self.target_sku, ""), daemon=True).start()
+            threading.Thread(
+                target=self._async_log_opeaking,
+                args=(self.target_barcode, self.target_location, self.target_client, self.target_sku, ""),
+                daemon=True
+            ).start()
             
             App.get_running_app().show_toast(f"원복 완료! ({self.target_location})")
             self.reset_to_step1()
-        else:
-            App.get_running_app().show_info_popup(
-                "위치 불일치 (오원복 경고)",
-                f"목표 위치: [size=20dp][color=1E88E5][b]{self.target_location}[/b][/color][/size]\n"
-                f"스캔 위치: [size=20dp][color=D32F2F][b]{scanned_loc}[/b][/color][/size]\n\n"
-                f"올바른 로케이션 위치로 이동 후 다시 스캔하세요!"
-            )
+            return
+
+        # 💡 [신규] 취소 버튼을 안 누르고 다른 등록 상품 바코드를 바로 찍었을 때도 즉시 상품 전환
+        if self.is_data_loaded and clean_code in self.barcode_index:
+            if clean_code == self.target_barcode:
+                App.get_running_app().show_toast(f"이미 스캔된 상품입니다. [{self.target_location}] QR을 스캔하세요.")
+            else:
+                self.search_input.text = clean_code
+                self.process_product_scan(clean_code)
+            return
+
+        App.get_running_app().show_info_popup(
+            "위치 불일치 (오원복 경고)",
+            f"목표 위치: [size=20dp][color=1E88E5][b]{self.target_location}[/b][/color][/size]\n"
+            f"스캔 위치: [size=20dp][color=D32F2F][b]{clean_code}[/b][/color][/size]\n\n"
+            f"올바른 로케이션 위치로 이동 후 다시 스캔하세요!"
+        )
 
     def process_no_qr_action(self, instance):
         if self.step != "WAIT_LOCATION" or not self.target_location:
@@ -4743,8 +4816,11 @@ class OpeakingReturnScreen(Screen):
         def _do_force_complete():
             self._add_to_history(self.target_barcode, self.target_location, "QR없음 완료")
             
-            # 💡 [추가] QR없음 완료 시 시트에 로그 기록 (비고에 사유 자동 기재)
-            threading.Thread(target=self._async_log_opeaking, args=(self.target_barcode, self.target_location, self.target_client, self.target_sku, "[자석로케이션 필요]"), daemon=True).start()
+            threading.Thread(
+                target=self._async_log_opeaking,
+                args=(self.target_barcode, self.target_location, self.target_client, self.target_sku, "[자석로케이션 필요]"),
+                daemon=True
+            ).start()
             
             App.get_running_app().show_toast(f"[QR없음 적치] 완료! ({self.target_location})")
             self.reset_to_step1()
@@ -4755,7 +4831,6 @@ class OpeakingReturnScreen(Screen):
             on_yes=_do_force_complete
         )
 
-    # 💡 최근 10건 원복 이력 카드 등록
     def _add_to_history(self, barcode, location, status_tag):
         now_time = datetime.now().strftime("%H:%M:%S")
         record = {
@@ -4802,7 +4877,6 @@ class OpeakingReturnScreen(Screen):
             row.add_widget(lbl_item)
             self.history_grid.add_widget(row)
 
-# 💡 [신규 추가] 오피킹 원복 로그 구글 시트 전송
     def _async_log_opeaking(self, barcode, location, client, sku, remarks):
         try:
             sheet_name = "오피킹원복_로그"
@@ -4821,7 +4895,7 @@ class OpeakingReturnScreen(Screen):
                 elif h == "고객사": row_data.append(client)
                 elif h in ["SKU명", "상품명"]: row_data.append(sku)
                 elif h == "바코드": row_data.append(barcode)
-                elif h == "원복 수량": row_data.append("")  # 💡 사용자 요청: 수량 일단 비움 (확장성 유지)
+                elif h == "원복 수량": row_data.append("")
                 elif h in ["원복 로케이션", "원복로케이션"]: row_data.append(location)
                 elif h == "비고": row_data.append(remarks)
                 else: row_data.append("")
