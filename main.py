@@ -16,7 +16,7 @@ from functools import partial
 # 💡 GitHub Raw 주소
 UPDATE_CHECK_URL = "https://raw.githubusercontent.com/hmyang-crypto/hm-rep/refs/heads/main/version.txt"
 UPDATE_CODE_URL = "https://raw.githubusercontent.com/hmyang-crypto/hm-rep/refs/heads/main/main.py"
-CURRENT_VERSION = "2.0.2.7"
+CURRENT_VERSION = "2.0.2.8"
 
 
 def check_and_apply_update():
@@ -2524,7 +2524,7 @@ class MainMenuScreen(Screen):
         lbl_notice_title.bind(size=lambda i, s: setattr(i, "text_size", s))
         
         lbl_notice_content = Label(
-            text="1. 작업건 선택 시 원하는 카드 수량만큼 선택 가능한 기능 추가"\n2. 오피킹원복시 바코드 스캔 취소 및 즉시 재스캔 기능 추가, 
+            text="1. 작업건 선택 시 원하는 카드 수량만큼 선택 가능한 기능 추가\n2. 오피킹원복시 바코드 스캔 취소 및 즉시 재스캔 기능 추가", 
             font_name=FONT_NAME, font_size=dp(11), color=TEXT_DARK, halign="left", valign="top"
         )
         lbl_notice_content.bind(size=lambda i, s: setattr(i, "text_size", s))
