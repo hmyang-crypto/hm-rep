@@ -16,7 +16,7 @@ from functools import partial
 # 💡 GitHub Raw 주소
 UPDATE_CHECK_URL = "https://raw.githubusercontent.com/hmyang-crypto/hm-rep/refs/heads/main/version.txt"
 UPDATE_CODE_URL = "https://raw.githubusercontent.com/hmyang-crypto/hm-rep/refs/heads/main/main.py"
-CURRENT_VERSION = "2.0.2.4"
+CURRENT_VERSION = "2.0.2.5"
 
 
 def check_and_apply_update():
@@ -1076,12 +1076,13 @@ class SingleInputPopup(Popup):
 
 
 # 최근 완료 이력 컴팩트 리스트 팝업 창
+# 최근 작업(완료/실패) 이력 컴팩트 리스트 팝업 창
 class RecentCompletedPopup(Popup):
     _is_opening = False
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        self.title = "내 최근 완료 내역 (최신순)"
+        self.title = "내 최근 작업 내역 (완료/실패 · 최신순)"
         self.title_font = FONT_NAME
         self.size_hint = (0.95, 0.85)
 
@@ -1090,7 +1091,7 @@ class RecentCompletedPopup(Popup):
         )
 
         self.loading_lbl = Label(
-            text="최근 완료 내역을 불러오는 중입니다...",
+            text="최근 작업 내역을 불러오는 중입니다...",
             font_name=FONT_NAME,
             font_size=dp(15),
             color=PRIMARY_BLUE,
@@ -1118,7 +1119,7 @@ class RecentCompletedPopup(Popup):
 
         if not g_recent_completed_tasks:
             no_data_lbl = Label(
-                text="최근 완료된 보충 작업 이력이 없습니다.",
+                text="최근 처리된 보충 작업(완료/실패) 이력이 없습니다.",
                 font_name=FONT_NAME,
                 font_size=dp(15),
                 color=TEXT_MUTED,
@@ -1148,6 +1149,9 @@ class RecentCompletedPopup(Popup):
         popup.open()
 
     def _create_compact_history_row(self, task_data):
+        status_str = str(t(task_data, "상태", "")).strip()
+        is_failed = status_str in ["보충실패", "원복실패", "실패"]
+
         row = BoxLayout(
             orientation="horizontal",
             size_hint_y=None,
@@ -1156,8 +1160,10 @@ class RecentCompletedPopup(Popup):
             spacing=dp(6),
         )
 
+        # 💡 실패 건은 옅은 붉은색 배경으로 완료 건과 시각적 구분
+        row_bg = get_color_from_hex("#FFF0F0") if is_failed else (1, 1, 1, 1)
         with row.canvas.before:
-            Color(1, 1, 1, 1)
+            Color(*row_bg)
             RoundedRectangle(pos=row.pos, size=row.size, radius=[dp(8)])
         row.bind(
             pos=lambda i, p: setattr(i.canvas.before.children[-1], "pos", p),
@@ -1173,8 +1179,13 @@ class RecentCompletedPopup(Popup):
         if len(comp_time) > 8:
             comp_time = comp_time[-8:-3]
 
+        if is_failed:
+            top_text = f"[color=D32F2F][b][실패][/b][/color] [color=1E88E5][b][{equip_name}][/b][/color]  |  처리시간: [b]{comp_time}[/b]"
+        else:
+            top_text = f"[color=2E7D32][b][완료][/b][/color] [color=1E88E5][b][{equip_name}][/b][/color]  |  완료시간: [b]{comp_time}[/b]"
+
         lbl_top = Label(
-            text=f"[color=1E88E5][b][{equip_name}][/b][/color]  |  완료시간: [b]{comp_time}[/b]",
+            text=top_text,
             font_name=FONT_NAME,
             font_size=dp(12),
             markup=True,
@@ -1235,15 +1246,23 @@ class RecentCompletedPopup(Popup):
         info_box.add_widget(lbl_loc)
 
         req_q = t(task_data, "지시수량", 0)
-        conf_q = t(task_data, "확인수량", 0)
+        if is_failed:
+            fail_reason = str(t(task_data, "실패사유", "-")).strip()
+            bottom_text = f"지시 {req_q}개  |  [color=D32F2F][b]사유: {fail_reason}[/b][/color]"
+        else:
+            conf_q = t(task_data, "확인수량", 0)
+            bottom_text = f"수량: 지시 {req_q}개 / [color=2E7D32][b]확인 {conf_q}개[/b][/color]"
+
         lbl_qty = Label(
-            text=f"수량: 지시 {req_q}개 / [color=2E7D32][b]확인 {conf_q}개[/b][/color]",
+            text=bottom_text,
             font_name=FONT_NAME,
             font_size=dp(11),
             color=TEXT_MUTED,
             markup=True,
             halign="left",
             valign="middle",
+            shorten=True,
+            shorten_from="right",
             size_hint_y=None,
             height=dp(16),
         )
@@ -1252,15 +1271,17 @@ class RecentCompletedPopup(Popup):
 
         row.add_widget(info_box)
 
-        btn_reprint = StyledButton(
-            text="[인쇄]",
-            size_hint_x=None,
-            width=dp(55),
-            font_size=dp(12),
-            bg_color=get_color_from_hex("#00897B"),
-        )
-        btn_reprint.bind(on_press=lambda x: self._prompt_reprint(task_data))
-        row.add_widget(btn_reprint)
+        # 💡 완료 건일 때만 라벨 재인쇄 버튼 노출 (실패 건은 버튼 제거)
+        if not is_failed:
+            btn_reprint = StyledButton(
+                text="[인쇄]",
+                size_hint_x=None,
+                width=dp(55),
+                font_size=dp(12),
+                bg_color=get_color_from_hex("#00897B"),
+            )
+            btn_reprint.bind(on_press=lambda x: self._prompt_reprint(task_data))
+            row.add_widget(btn_reprint)
 
         return row
 
@@ -2485,7 +2506,7 @@ class MainMenuScreen(Screen):
         btn_sku_loc = StyledButton(text="SKU별 로케이션 검색", bg_color=get_color_from_hex("#E65100"), font_size=dp(11))
         btn_sku_loc.bind(on_press=lambda x: setattr(self.manager, "current", "sku_location_search"))
 
-        btn_recent = StyledButton(text="금일 완료 이력 (최근)", bg_color=get_color_from_hex("#43A047"), font_size=dp(11))
+        btn_recent = StyledButton(text="금일 작업 이력 (최근)", bg_color=get_color_from_hex("#43A047"), font_size=dp(11))
         btn_recent.bind(on_press=lambda x: RecentCompletedPopup.open_safely())
 
         # 요청하신 순서대로 8개 추가
@@ -3322,7 +3343,7 @@ class UnifiedReplenishScreen(Screen):
         )
 
         btn_recent = StyledButton(
-            text="최근완료",
+            text="최근작업",
             size_hint_x=0.22,
             font_size=dp(12),
             bg_color=get_color_from_hex("#43A047"),
@@ -5242,6 +5263,15 @@ class TaskListScreen(Screen):
                 "보충담당자": app.user_real_name,
                 "완료일시": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             }
+
+            # 💡 [추가] 실패 건도 최근 작업 내역(최대 15건)에 함께 저장
+            failed_record = dict(card.task_data)
+            failed_record.update(updates)
+            g_recent_completed_tasks.append(failed_record)
+            if len(g_recent_completed_tasks) > 15:
+                g_recent_completed_tasks.pop(0)
+            save_recent_history()
+
             app.show_loading_popup()
             threading.Thread(
                 target=self._perform_update_and_log,
